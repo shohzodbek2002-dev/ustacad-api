@@ -13,13 +13,28 @@ function verify(tok) {
   if (sig.length !== ok.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(ok))) return null;
   const p = JSON.parse(Buffer.from(body, 'base64url')); return p.exp > Date.now() ? p : null;
 }
-// TODO: haqiqiy bazaga almashtiring (to'lov tasdiqlangan foydalanuvchilar)
-const isPro = async (userId) => new Set((process.env.PRO_USERS || '').split(',')).has(String(userId));
+// Pro ro'yxati: Render'da PRO_USERS=123456789,987654321 (Telegram raqamli ID lar). Keyin bazaga almashtiring.
+const isPro = async (userId) => new Set((process.env.PRO_USERS || '').split(',').map(x => x.trim())).has(String(userId));
 
-// 1) Pro tekshiruv: 7 kunlik token beradi (oflayn kesh muammosini ham yopadi)
+// Telegram Mini App initData imzosini tekshiradi (BOT_TOKEN kerak). ID ni soxtalashtirib bo'lmaydi.
+function tgUser(initData) {
+  const BOT = process.env.BOT_TOKEN; if (!BOT || !initData) return null;
+  const params = new URLSearchParams(initData), hash = params.get('hash'); if (!hash) return null;
+  params.delete('hash');
+  const check = [...params.entries()].map(([k, v]) => k + '=' + v).sort().join('\n');
+  const secret = crypto.createHmac('sha256', 'WebAppData').update(BOT).digest();
+  const calc = crypto.createHmac('sha256', secret).update(check).digest('hex');
+  if (calc.length !== hash.length || !crypto.timingSafeEqual(Buffer.from(calc), Buffer.from(hash))) return null;
+  if (Date.now() / 1000 - Number(params.get('auth_date') || 0) > 86400) return null; // 24 soatdan eski bo'lmasin
+  try { return JSON.parse(params.get('user')); } catch (e) { return null; }
+}
+
+// 1) Pro tekshiruv: imzosi tasdiqlangan Telegram foydalanuvchisiga 7 kunlik token beradi
 app.post('/api/token', async (req, res) => {
-  const uid = req.body && req.body.userId; if (!uid || !(await isPro(uid))) return res.status(402).json({ pro: false });
-  res.json({ pro: true, token: sign({ uid, exp: Date.now() + 7 * 864e5 }) });
+  const u = tgUser(req.body && req.body.initData);
+  if (!u || !u.id) return res.status(401).json({ pro: false, error: 'Telegram orqali oching' });
+  if (!(await isPro(u.id))) return res.status(402).json({ pro: false });
+  res.json({ pro: true, token: sign({ uid: u.id, exp: Date.now() + 7 * 864e5 }) });
 });
 // 2) Pullik eksport: token bo'lmasa natija berilmaydi (qulf serverda)
 app.post('/api/export/:kind', (req, res) => {
